@@ -103,3 +103,5 @@ stt_segments.json
 /transflow.pem
 /transflow-prod.pem
 freellmapi-keys.json
+/transflow/
+/.tmp
