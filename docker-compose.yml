@@ -1,10 +1,24 @@
-# Bảo mật mạng: mọi cổng hạ tầng chỉ bind 127.0.0.1 (VPS all-in-one: backend-main trên host
-# vẫn truy cập qua localhost, nhưng Internet không chạm được DB/Redis/MQ/MinIO/AI/worker).
-# Muốn mở ra ngoài phải chủ động đổi BIND_ADDR — không bao giờ mở Postgres/Redis ra public.
+# TransFlow — full stack chạy bằng Docker (không cần cài JDK/Node/Python trên máy host):
+#   docker compose up -d --build        # lần đầu build ~5-10 phút
+#   Mở http://localhost:5173            # frontend (nginx, /api -> backend-main)
+#   Chạy được ngay không cần .env: secret rỗng => backend-main dùng giá trị dev mặc định.
+#
+# Truy cập từ máy khác trong mạng (vd http://192.168.1.10:5173) — đặt trong .env:
+#   BIND_ADDR=0.0.0.0
+#   FE_ORIGIN=http://192.168.1.10:5173                    (CORS: phải khớp đúng origin trình duyệt)
+#   MEDIA_STORAGE_PUBLIC_ENDPOINT=http://192.168.1.10:9000 (link tải/xem video ký theo host này)
+#
+# Dev bằng IDE (backend-main chạy ngoài Docker, port 8080): tắt bản container rồi đặt vào .env
+#   MEDIA_CALLBACK_BASE_URL=http://host.docker.internal:8080
+#   docker compose stop backend-main frontend
+#
+# Bảo mật mạng: mọi cổng chỉ bind 127.0.0.1 theo mặc định (BIND_ADDR). Không bao giờ mở
+# Postgres/Redis ra public. Production dùng docker-compose.prod.yml, không dùng file này.
 services:
   postgres:
     image: postgres:16-alpine
     container_name: transflow-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -22,6 +36,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: transflow-redis
+    restart: unless-stopped
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     # REDIS_PASSWORD rỗng = không auth (chỉ dev); production phải đặt (backend-main đọc cùng biến).
@@ -40,6 +55,7 @@ services:
   seaweedfs:
     image: chrislusf/seaweedfs:${SEAWEEDFS_TAG:-4.47}
     container_name: transflow-seaweedfs
+    restart: unless-stopped
     command: mini -dir=/data
     environment:
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
@@ -62,6 +78,7 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     container_name: transflow-rabbitmq
+    restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-transflow}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-transflow}
@@ -81,6 +98,7 @@ services:
     build:
       context: ./backend-ai
     container_name: transflow-backend-ai
+    restart: unless-stopped
     environment:
       MEDIA_STORAGE_ENDPOINT: http://seaweedfs:8333
       MEDIA_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
@@ -148,13 +166,14 @@ services:
     build:
       context: ./backend-media-worker
     container_name: transflow-media-worker
+    restart: unless-stopped
     environment:
       MEDIA_WORKER_MINIO_ENDPOINT: http://seaweedfs:8333
       MEDIA_WORKER_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       MEDIA_WORKER_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
       MEDIA_WORKER_MEDIA_BUCKET: ${MINIO_MEDIA_BUCKET:-transflow-media}
       MEDIA_WORKER_CALLBACK_SECRET: ${MEDIA_WORKER_CALLBACK_SECRET:-change-me}
-      MEDIA_WORKER_CALLBACK_BASE_URL: ${MEDIA_CALLBACK_BASE_URL:-http://host.docker.internal:8080}
+      MEDIA_WORKER_CALLBACK_BASE_URL: ${MEDIA_CALLBACK_BASE_URL:-http://backend-main:8080}
       MEDIA_WORKER_REVISION: ${MEDIA_WORKER_REVISION:-unknown}
       MEDIA_WORKER_VALIDATION_DURATION_TOLERANCE_MS: ${MEDIA_WORKER_VALIDATION_DURATION_TOLERANCE_MS:-500}
       MEDIA_WORKER_VALIDATION_DURATION_TOLERANCE_PCT: ${MEDIA_WORKER_VALIDATION_DURATION_TOLERANCE_PCT:-2}
@@ -172,98 +191,109 @@ services:
       timeout: 5s
       retries: 5
 
-  # backend-main chạy bằng IDE trên host (port 8080), KHÔNG container hóa ở
-  # iteration này để tránh tranh port. Backend trên host nối infra qua localhost
-  # (DB_HOST/REDIS_HOST/RABBITMQ_HOST mặc định trong application.yaml) — trùng
-  # với ports đã publish bên dưới.
-  #
-  # ---- BẬT KHI MUỐN CONTAINER HÓA BACKEND (bỏ comment toàn block) ----
-  # LƯU Ý: phải tắt backend chạy bằng IDE trước để khỏi tranh host port 8080.
-  # backend-main:
-  #   build:
-  #     context: ./backend-main
-  #   container_name: transflow-backend-main
-  #   environment:
-  #     DB_HOST: postgres
-  #     DB_PORT: 5432
-  #     # DB phải trùng DB mà service postgres khởi tạo (POSTGRES_DB).
-  #     DB_NAME: ${POSTGRES_DB:-transflow}
-  #     DB_USERNAME: ${POSTGRES_USER:-postgres}
-  #     DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-  #     REDIS_HOST: redis
-  #     REDIS_PORT: 6379
-  #     REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-  #     INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
-  #     STRICT_SECRETS: ${STRICT_SECRETS:-true}
-  #     REQUIRE_HTTPS: ${REQUIRE_HTTPS:-false}
-  #     RABBITMQ_HOST: rabbitmq
-  #     RABBITMQ_PORT: 5672
-  #     RABBITMQ_USER: ${RABBITMQ_USER:-transflow}
-  #     RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-transflow}
-  #     AI_SERVICE_URL: http://backend-ai:8000
-  #     MEDIA_WORKER_URL: http://media-worker:8000
-  #     MEDIA_CALLBACK_BASE_URL: http://backend-main:8080
-  #     MEDIA_WORKER_CALLBACK_SECRET: ${MEDIA_WORKER_CALLBACK_SECRET:-change-me}
-  #     MEDIA_STORAGE_ENDPOINT: http://seaweedfs:8333
-  #     MEDIA_STORAGE_PUBLIC_ENDPOINT: ${MEDIA_STORAGE_PUBLIC_ENDPOINT:-http://localhost:9000}
-  #     MEDIA_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-  #     MEDIA_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-  #     MEDIA_STORAGE_BUCKET: ${MINIO_MEDIA_BUCKET:-transflow-media}
-  #     # URL nội bộ tới media-worker trong docker network (probe /health cho
-  #     # /api/transformation/capabilities); phải khớp MEDIA_WORKER_HMAC_SECRET của worker.
-  #     MEDIA_WORKER_URL: ${MEDIA_WORKER_INTERNAL_URL:-http://media-worker:8000}
-  #     MEDIA_WORKER_HMAC_SECRET: ${MEDIA_WORKER_HMAC_SECRET:-}
-  #     FE_ORIGIN: http://localhost:5173
-  #     JWT_SECRET: ${JWT_SECRET:-}
-  #     JWT_ACCESS_TTL_MINUTES: ${JWT_ACCESS_TTL_MINUTES:-30}
-  #     JWT_REFRESH_TTL_DAYS: ${JWT_REFRESH_TTL_DAYS:-14}
-  #     JWT_ISSUER: ${JWT_ISSUER:-transflow}
-  #     GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-  #     GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-  #     GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/api/auth/google/callback}
-  #     CREDIT_INITIAL_GRANT_AMOUNT: ${CREDIT_INITIAL_GRANT_AMOUNT:-100.0000}
-  #     MEDIA_RETENTION: ${MEDIA_RETENTION:-P3D}
-  #     FREELLMAPI_API_KEY: ${FREELLMAPI_API_KEY:-}
-  #     FREELLMAPI_BASE_URL: http://freellmapi:3001/v1
-  #     FREELLMAPI_MODEL: ${FREELLMAPI_MODEL:-auto}
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
-  #     redis:
-  #       condition: service_healthy
-  #     seaweedfs:
-  #       condition: service_healthy
-  #     rabbitmq:
-  #       condition: service_healthy
-  #   ports:
-  #     - "${BACKEND_MAIN_PORT:-8080}:8080"
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080/actuator/health || exit 1"]
-  #     interval: 15s
-  #     timeout: 5s
-  #     retries: 12
-  #     start_period: 60s
-  #
-  # ---- BẬT KHI MUỐN SERVE FRONTEND BẰNG NGINX (bỏ comment toàn block) ----
-  # Yêu cầu service backend-main ở trên cũng được bật (nginx proxy /api/* sang
-  # http://backend-main:8080). VITE_* bake vào bundle lúc build — đổi URL phải
-  # build lại image.
-  # frontend:
-  #   build:
-  #     context: ./frontend
-  #     args:
-  #       VITE_API_BASE_URL: /api
-  #       VITE_DEFAULT_LANGUAGE: en
-  #       VITE_ENABLE_GLOBAL_SEARCH: "false"
-  #       VITE_ENABLE_GOOGLE_AUTH: "true"
-  #       VITE_ENABLE_QA_OVERRIDE: "true"
-  #       VITE_ENABLE_NARRATIVE_REVIEW_AI: "true"
-  #   container_name: transflow-frontend
-  #   depends_on:
-  #     backend-main:
-  #       condition: service_healthy
-  #   ports:
-  #     - "${FRONTEND_PORT:-5173}:8080"
+  # Spring Boot Core Orchestrator. Image build bằng Maven (JDK 21 nằm trong image) nên JDK trên máy
+  # host không liên quan. Secret để trống => backend-main tự dùng giá trị dev mặc định
+  # (STRICT_SECRETS=false). Đổi sang giá trị thật nếu máy này mở cho người khác dùng.
+  backend-main:
+    build:
+      context: ./backend-main
+    container_name: transflow-backend-main
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      # DB phải trùng DB mà service postgres khởi tạo (POSTGRES_DB).
+      DB_NAME: ${POSTGRES_DB:-transflow}
+      DB_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER:-transflow}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-transflow}
+      # Chạy HTTP thuần ở local: cố định false (bất kể .env) để đăng nhập không vỡ khi truy cập
+      # bằng IP/LAN. Cookie Secure + redirect HTTPS chỉ dành cho production (docker-compose.prod.yml).
+      STRICT_SECRETS: "false"
+      REQUIRE_HTTPS: "false"
+      AUTH_COOKIE_SECURE: "false"
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_ACCESS_TTL_MINUTES: ${JWT_ACCESS_TTL_MINUTES:-30}
+      JWT_REFRESH_TTL_DAYS: ${JWT_REFRESH_TTL_DAYS:-14}
+      JWT_ISSUER: ${JWT_ISSUER:-transflow}
+      PROVIDER_KEY_ENC_SECRET: ${PROVIDER_KEY_ENC_SECRET:-}
+      FE_ORIGIN: ${FE_ORIGIN:-http://localhost:5173}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/api/auth/google/callback}
+      MAIL_HOST: ${MAIL_HOST:-smtp.gmail.com}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      AI_SERVICE_URL: http://backend-ai:8000
+      MEDIA_WORKER_URL: http://media-worker:8000
+      MEDIA_CALLBACK_BASE_URL: http://backend-main:8080
+      MEDIA_WORKER_CALLBACK_SECRET: ${MEDIA_WORKER_CALLBACK_SECRET:-change-me}
+      MEDIA_STORAGE_ENDPOINT: http://seaweedfs:8333
+      # Địa chỉ trình duyệt dùng để tải/xem video (presigned URL ký theo host này).
+      MEDIA_STORAGE_PUBLIC_ENDPOINT: ${MEDIA_STORAGE_PUBLIC_ENDPOINT:-http://localhost:9000}
+      MEDIA_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MEDIA_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MEDIA_STORAGE_BUCKET: ${MINIO_MEDIA_BUCKET:-transflow-media}
+      CREDIT_INITIAL_GRANT_AMOUNT: ${CREDIT_INITIAL_GRANT_AMOUNT:-100.0000}
+      MAINTENANCE_ENABLED: ${MAINTENANCE_ENABLED:-true}
+      MEDIA_RETENTION: ${MEDIA_RETENTION:-P3D}
+      PLATFORM_ADMIN_SEED_ON_STARTUP: ${PLATFORM_ADMIN_SEED_ON_STARTUP:-false}
+      PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
+      FREELLMAPI_API_KEY: ${FREELLMAPI_API_KEY:-}
+      FREELLMAPI_BASE_URL: ${FREELLMAPI_BASE_URL:-http://freellmapi:3001/v1}
+      FREELLMAPI_MODEL: ${FREELLMAPI_MODEL:-auto}
+      FREELLMAPI_CAPABILITIES: ${FREELLMAPI_CAPABILITIES:-TRANSLATE}
+      FREELLMAPI_PRIORITY: ${FREELLMAPI_PRIORITY:-10}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      backend-ai:
+        condition: service_started
+      media-worker:
+        condition: service_started
+    ports:
+      # Giữ 8080 publish ra host: callback Google OAuth (GOOGLE_REDIRECT_URI) và debug trực tiếp.
+      - "${BIND_ADDR:-127.0.0.1}:${BACKEND_MAIN_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 90s
+
+  # React SPA build tĩnh + nginx; /api/* proxy sang backend-main (cùng origin, không lo CORS/cookie).
+  # VITE_* bake vào bundle lúc build — đổi giá trị phải `docker compose up -d --build frontend`.
+  # Không depends_on backend-main: nginx resolve backend-main lúc request nên trang tĩnh vẫn lên
+  # trong ~90s Spring khởi động (lúc đó /api tạm trả 502).
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_DEFAULT_LANGUAGE: ${VITE_DEFAULT_LANGUAGE:-en}
+        VITE_ENABLE_GLOBAL_SEARCH: ${VITE_ENABLE_GLOBAL_SEARCH:-false}
+        VITE_ENABLE_GOOGLE_AUTH: ${VITE_ENABLE_GOOGLE_AUTH:-true}
+        VITE_ENABLE_QA_OVERRIDE: ${VITE_ENABLE_QA_OVERRIDE:-true}
+        VITE_ENABLE_NARRATIVE_REVIEW_AI: ${VITE_ENABLE_NARRATIVE_REVIEW_AI:-true}
+    container_name: transflow-frontend
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-5173}:8080"
 
   # One-shot job: file tạm tmp/downloads/ tự xoá sau 1 ngày (bucket do weed mini tự tạo qua S3_BUCKET).
   seaweedfs-init:
